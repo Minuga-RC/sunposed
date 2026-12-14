@@ -6,7 +6,7 @@ name: Loader
 # dispatches the release itself.
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
