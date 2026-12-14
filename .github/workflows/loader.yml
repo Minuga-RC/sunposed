@@ -1,0 +1,39 @@
+name: Loader
+
+# A release bundles whatever loader assets.sunbird.tools serves at build time,
+# so each new Sunbird loader needs a release here or Morphe installs keep the
+# old one. Pushes made with GITHUB_TOKEN start no workflows, so this
+# dispatches the release itself.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency: loader
+
+jobs:
+  bump:
+    name: Bump
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          loader=$(curl -fsSL https://assets.sunbird.tools/version.json | jq -er .loader)
+          if [ "$loader" = "$(cat loader-version)" ]; then
+            exit 0
+          fi
+          echo "$loader" > loader-version
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "bump: bundle the Sunbird $loader loader"
+          git push
+          gh workflow run release.yml --ref main
