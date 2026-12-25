@@ -1,17 +1,13 @@
 [versions]
-morphe-patcher = "2.8.2"
-#noinspection GradleDependency
-smali = "a68ae1212f"
-gson = "2.15.0"
-animalsniffer = "2.0.1"
-gummy-bears = "0.16.0"
+agp = "8.9.1"
+kotlin = "2.1.20"
+xposed = "82"
+junit = "4.13.2"
 
 [libraries]
-gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
-android-api-signature = { module = "com.toasttab.android:gummy-bears-api-26", version.ref = "gummy-bears" }
-# Gradle plugins adds the dependency during build, this declaration is here only for dependabot to provide updates.
-#noinspection UnusedVersionCatalogEntry
-morphe-patcher = { module = "app.morphe:morphe-patcher", version.ref = "morphe-patcher" }
+xposed-api = { module = "de.robv.android.xposed:api", version.ref = "xposed" }
+junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
-animalsniffer = { id = "ru.vyarus.animalsniffer", version.ref = "animalsniffer" }
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

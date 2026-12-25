@@ -1,0 +1,104 @@
+import java.net.URI
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+}
+
+val loaderVersion = rootProject.file("loader-version").readText().trim()
+
+android {
+    namespace = "tools.sunbird.xposed"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "tools.sunbird.xposed"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+
+        buildConfigField("String", "LOADER_VERSION", "\"$loaderVersion\"")
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Sign release builds with debug key when no release keystore is configured
+            // so local release builds can be installed directly for testing.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    compileOnly(libs.xposed.api)
+    testImplementation(libs.junit)
+}
+
+val fetchLoaders by tasks.registering {
+    description = "Downloads the Sunbird native loader and ShadowHook probe binaries into jniLibs."
+    group = "sunbird"
+
+    val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
+    val baseUrl = "https://assets.sunbird.tools/plugins"
+    val downloads = mapOf(
+        "arm64-v8a/libplm.so" to "$baseUrl/libphoenix-android-arm64.so",
+        "armeabi-v7a/libplm.so" to "$baseUrl/libphoenix-android-armv7.so",
+        "arm64-v8a/libshadowhook_nothing.so" to "$baseUrl/libshadowhook_nothing-arm64.so",
+        "armeabi-v7a/libshadowhook_nothing.so" to "$baseUrl/libshadowhook_nothing-armv7.so",
+    )
+
+    outputs.files(downloads.keys.map { File(jniLibsDir, it) })
+
+    doLast {
+        for ((relativePath, url) in downloads) {
+            val target = File(jniLibsDir, relativePath)
+            if (target.exists() && target.length() > 0 && !project.hasProperty("forceFetchLoaders")) {
+                continue
+            }
+            target.parentFile.mkdirs()
+            logger.lifecycle("Fetching $url -> ${target.relativeTo(projectDir)}")
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            URI(url).toURL().openStream().use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(fetchLoaders)
+}

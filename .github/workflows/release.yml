@@ -1,69 +1,35 @@
-name: Release
+name: Build & Release
 
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
+      - lsposed
+  pull_request:
 
 jobs:
-  release:
-    name: Release
-    permissions:
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
+  build:
+    name: Build LSPosed APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@v4
 
       - name: Setup Java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '17'
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Fetch loaders, test, and build APK
+        run: ./gradlew :app:fetchLoaders :app:testDebugUnitTest :app:assembleRelease --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          node-version: 'lts/*'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm install
-
-      - name: Fetch loaders
-        run: |
-          base="https://assets.sunbird.tools/plugins"
-          dir=patches/src/main/resources/loader
-          mkdir -p "$dir"
-          curl -fsSL "$base/libphoenix-android-arm64.so" -o "$dir/libphoenix-arm64.so"
-          curl -fsSL "$base/libphoenix-android-armv7.so" -o "$dir/libphoenix-armv7.so"
-          curl -fsSL "$base/libshadowhook_nothing-arm64.so" -o "$dir/libshadowhook_nothing-arm64.so"
-          curl -fsSL "$base/libshadowhook_nothing-armv7.so" -o "$dir/libshadowhook_nothing-armv7.so"
-
-      # Semantic release runs its own Gradle build command.
-      # Only dev and main branch will generate a release as specified by .releaserc
-      - name: Release
-        uses: cycjimmy/semantic-release-action@v8
-        id: release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MORPHE_SIGNING_KEY: ${{ secrets.MORPHE_SIGNING_KEY }}
-
-      - name: Attest
-        if: steps.release.outputs.new_release_published == 'true'
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-name: 'Morphe Patches ${{ steps.release.outputs.new_release_git_tag }}'
-          subject-path: patches/build/libs/patches-*.mpp
-
-      # Always verify compilation when semantic-release did not publish a release.
-      # This covers non-main/dev branches, chore commits, docs commits, etc.
-      - name: Verify project compiles
-        if: steps.release.outputs.new_release_published != 'true'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew :patches:buildAndroid clean --no-daemon
+          name: sunposed-apk
+          path: app/build/outputs/apk/release/app-release.apk

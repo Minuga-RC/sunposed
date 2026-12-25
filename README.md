@@ -1,43 +1,67 @@
-# Sunbird Patches
+# Sunposed
 
-Sunbird as a [Morphe](https://github.com/MorpheApp) patchset. One patch installs the Sunbird loader
-into Discord, so Morphe Manager builds and signs the APK with the user's own key, next to the
-`sunbird.tools` site build.
+[Sunbird](https://sunbird.tools) as an **LSPosed / Xposed** module, forked from
+[sunbird-tools/morphe-patches](https://github.com/sunbird-tools/morphe-patches).
 
-## What the patch does
+Instead of repatching and re-signing Discord's APK, Sunposed hooks unmodified stock `com.discord` at
+runtime to launch Phoenix and load the Sunbird native runtime.
 
-The `Sunbird` patch runs on `com.discord` bundles and, for each ABI present:
+## How it works
 
-- Renames the host library's `DT_NEEDED` `liblog.so` to `libplm.so`, so Android loads the loader at
-  `dlopen` and its constructor starts the runtime. The loader keeps `liblog.so` bound through its own
-  dependency, and the two names are the same length so the `.dynstr` entry is rewritten in place.
-- Adds `lib/<abi>/libplm.so` (the loader) and `lib/<abi>/libplm.plugins.so` (an empty `{}` bundle).
-- Restores the older Sunbird icon aliases that Discord's redesigned drawable set dropped.
+Scoped to `com.discord`, Sunposed performs the runtime equivalent of the three Morphe patches:
 
-The client-access gate is left alone on disk. The loader opens it in memory by hooking its evaluator,
-so a Morphe-signed APK needs no gate patch. See `crates/runtime-mobile/src/gate.rs` in the Sunbird
-repo.
+1. **Force Phoenix launcher (`PhoenixLauncherHook` + `DexLauncherFinder`)** — Scans Discord's
+   `base.apk` DEX for `com.discord.phoenix_launch.PhoenixLaunch`'s boolean launcher check (mirroring
+   `sunbird/crates/patcher/src/dex.rs`, with a fallback to the older `"Phoenix didn't stay up for "`
+   anchor), caches the resolved method per APK stamp, and hooks it to return `true`.
+2. **Load Sunbird runtime (`LoaderInjector`)** — Bundles `libplm.so` (`libphoenix-android-*.so`) and
+   `libshadowhook_nothing.so` for `arm64-v8a` and `armeabi-v7a` inside the module APK. Right after
+   Discord maps `libapp.so` (or `liblibdiscord_wasm_host.so` on pre-358207 builds) and before
+   Phoenix evaluates the access gate, it loads `libplm.so` via the module's ClassLoader so
+   ShadowHook resolves `libshadowhook_nothing.so` from the same linker namespace.
+3. **Restore icon aliases (`IconAliasesHook` + `IconAliases`)** — Hooks `AssetManager.open` for
+   `phoenix_fat_client_aliases.txt` and appends fallback aliases for older Sunbird icon names
+   dropped by Discord's redesigned drawable set.
+
+Because Discord's APK remains untouched on disk, Play Store updates and Discord's original signature
+stay intact. The client-access gate is opened in memory by Sunbird's loader.
+
+## Requirements
+
+- Rooted Android 8.0+ (API 26+) device with LSPosed (or compatible Xposed framework, API 82+)
+- Stock `com.discord` (must carry `libapp.so` or `liblibdiscord_wasm_host.so`)
+
+## Installation
+
+1. Install the Sunposed APK (`app-release.apk`).
+2. Open LSPosed Manager, enable **Sunposed**, and ensure **Discord (`com.discord`)** is checked in
+   its scope.
+3. Force-stop and relaunch Discord.
 
 ## Building
 
-`buildAndroid` fetches `app.morphe.patches` and `morphe-patcher` from the Morphe GitHub package
-registry, so a `GITHUB_TOKEN` (or `gpr.user`/`gpr.key` in `gradle.properties`) with `read:packages`
-is required.
-
-The loader is built in `sunbird-tools/sunbird` and served by the site. CI drops the current loader
-per ABI into `patches/src/main/resources/loader/` before the build. To build locally, place
-`libphoenix-arm64.so` and `libphoenix-armv7.so` there first:
+Gradle automatically downloads the current Sunbird loaders (`libphoenix-android-{arm64,armv7}.so`
+and `libshadowhook_nothing-{arm64,armv7}.so`) from `https://assets.sunbird.tools/plugins/` before
+building:
 
 ```sh
-base="https://assets.sunbird.tools/plugins"
-curl -fsSL "$base/libphoenix-android-arm64.so" -o patches/src/main/resources/loader/libphoenix-arm64.so
-curl -fsSL "$base/libphoenix-android-armv7.so" -o patches/src/main/resources/loader/libphoenix-armv7.so
-./gradlew buildAndroid
+./gradlew :app:assembleRelease
 ```
 
-The `.mpp` bundle lands in `patches/build/libs/`. Load it in Morphe Manager as a patch source.
+The APK lands in `app/build/outputs/apk/release/app-release.apk`.
 
-## Releases
+To re-fetch the latest loaders from `assets.sunbird.tools`:
 
-A `fix:` or `feat:` commit cuts a pre-release on `dev`. Merging `dev` into `main` cuts a stable
-release. The loader version tracks the site, so a repatch in Morphe Manager picks up loader updates.
+```sh
+./gradlew :app:fetchLoaders -PforceFetchLoaders
+```
+
+To run unit tests (optionally pointing at a real Discord `base.apk` to verify the DEX scanner):
+
+```sh
+./gradlew :app:testDebugUnitTest -Dsunposed.test.discordApk=/path/to/base.apk
+```
+
+## License
+
+GPLv3 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

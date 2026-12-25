@@ -135,5 +135,5 @@ local.properties
 
 ### Sunbird
 # Loader binaries fetched at build time, never committed
-/patches/src/main/resources/loader/*.so
+/app/src/main/jniLibs/**/*.so
 /.gh/

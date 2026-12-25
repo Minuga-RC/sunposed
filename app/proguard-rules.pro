@@ -1,0 +1,2 @@
+-keep class tools.sunbird.xposed.SunbirdEntry { *; }
+-dontwarn de.robv.android.xposed.**
