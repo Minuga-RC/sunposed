@@ -27,7 +27,7 @@ object LoaderInjector {
 
     private val injected = AtomicBoolean(false)
 
-    fun install(lpparam: LoadPackageParam) {
+    fun install(lpparam: LoadPackageParam, dataDir: String?) {
         val hasAppLibrary = (lpparam.classLoader as? BaseDexClassLoader)?.findLibrary("app") != null
         Log.i(TAG, "loader injector: hasAppLibrary=$hasAppLibrary process=${lpparam.processName}")
 
@@ -45,7 +45,7 @@ object LoaderInjector {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val loadedPath = param.args[0] as? String
                             if (loadedPath != null && isHostAppPath(loadedPath)) {
-                                injectOnce("AppLibrary.nativeLoaded($loadedPath)")
+                                injectOnce("AppLibrary.nativeLoaded($loadedPath)", dataDir)
                             }
                         }
                     },
@@ -67,7 +67,7 @@ object LoaderInjector {
                         if (param.throwable != null) return
                         val path = param.args.lastOrNull() as? String ?: return
                         if (isHostAppPath(path)) {
-                            injectOnce("Runtime.load0($path)")
+                            injectOnce("Runtime.load0($path)", dataDir)
                         }
                     }
                 },
@@ -88,7 +88,7 @@ object LoaderInjector {
                             if (param.throwable != null) return
                             val libName = param.args.lastOrNull() as? String ?: return
                             if (libName == LEGACY_HOST_LIB) {
-                                injectOnce("Runtime.loadLibrary0($libName)")
+                                injectOnce("Runtime.loadLibrary0($libName)", dataDir)
                             }
                         }
                     },
@@ -103,11 +103,13 @@ object LoaderInjector {
     private fun isHostAppPath(path: String): Boolean =
         path == HOST_APP_SO || path.endsWith("/$HOST_APP_SO")
 
-    private fun injectOnce(trigger: String) {
+    private fun injectOnce(trigger: String, dataDir: String?) {
         if (!injected.compareAndSet(false, true)) return
         Log.i(TAG, "loader injector: loading lib$LOADER_LIB.so (trigger=$trigger, loader=${BuildConfig.LOADER_VERSION})")
+        SafeMode.beginLoaderBoot(dataDir)
         try {
             System.loadLibrary(LOADER_LIB)
+            SafeMode.finishLoaderBoot(dataDir)
             Log.i(TAG, "loader injector: lib$LOADER_LIB.so loaded successfully")
         } catch (t: Throwable) {
             injected.set(false)

@@ -29,6 +29,18 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        val keystoreFile = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let(::file)
+        if (keystoreFile != null && keystoreFile.isFile) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -37,9 +49,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Sign release builds with debug key when no release keystore is configured
-            // so local release builds can be installed directly for testing.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use configured release keystore in CI when provided; fall back to debug key locally.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
