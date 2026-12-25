@@ -43,6 +43,15 @@ stay intact. The client-access gate is opened in memory by Sunbird's loader.
 - Rooted Android 8.0+ (API 26+) device with LSPosed / Vector (Xposed API 82+)
 - Stock `com.discord` (must carry `libapp.so` or `liblibdiscord_wasm_host.so`)
 
+## Known Upstream Issue
+
+- **Sunbird settings toggles not animating visually (Discord >= 358202):** On newer Discord builds,
+  the switch animation worklet descriptor changed. Sunbird's fallback template uses the older
+  descriptor until it observes one of Discord's native switches in the current session. Toggles
+  still work functionally; to fix the visual state, open any native Discord Settings page containing
+  a switch (e.g. **Appearance**, **Accessibility**, or **Chat**) once per session before opening
+  Sunbird's settings.
+
 ## Installation & Auto-Updates
 
 1. Install the Sunposed APK (`sunposed-*.apk` or `app-release.apk`).
