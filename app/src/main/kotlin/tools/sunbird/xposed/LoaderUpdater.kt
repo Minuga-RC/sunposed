@@ -1,11 +1,14 @@
 package tools.sunbird.xposed
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
@@ -13,6 +16,7 @@ import de.robv.android.xposed.XposedHelpers
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +51,7 @@ object LoaderUpdater {
 
     private val updateInFlight = AtomicBoolean(false)
     private val watchersInstalled = AtomicBoolean(false)
+    private val restarting = AtomicBoolean(false)
 
     @Volatile
     private var launcherConfObserver: FileObserver? = null
@@ -59,6 +64,9 @@ object LoaderUpdater {
 
     @Volatile
     private var activeRunningVersion: String = BuildConfig.LOADER_VERSION
+
+    @Volatile
+    private var resumedActivity: WeakReference<Activity>? = null
 
     enum class Channel(val id: String, val baseUrl: String) {
         STABLE("stable", ASSETS_ROOT),
@@ -201,7 +209,9 @@ object LoaderUpdater {
                 val channel = readChannel(dataDir)
                 val staged = readActive(loadersRoot(dataDir))?.takeIf { it.channel == channel }
                 if (staged != null && (channel != activeRunningChannel || staged.version != activeRunningVersion)) {
-                    showUpdateToast("Sunposed: Sunbird ${staged.version} ready — restart Discord to apply")
+                    restartDiscord("Sunposed: Applying Sunbird ${staged.version} — restarting Discord...")
+                } else if (channel != activeRunningChannel) {
+                    restartDiscord("Sunposed: Switching to ${channel.id} — restarting Discord...")
                 } else {
                     showUpdateToast("Sunposed: Sunbird loader is up to date ($activeRunningVersion)")
                 }
@@ -270,6 +280,35 @@ object LoaderUpdater {
         }.onFailure {
             Log.w(TAG, "loader updater: failed to hook Toast.makeText", it)
         }
+
+        // 3. Track the current resumed Activity so automatic restart launches from a foreground
+        //    Activity (avoiding Android 12+ Background Activity Launch restrictions).
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onResume",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val activity = param.thisObject as? Activity ?: return
+                        resumedActivity = WeakReference(activity)
+                    }
+                },
+            )
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onPause",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val activity = param.thisObject as? Activity ?: return
+                        if (resumedActivity?.get() === activity) {
+                            resumedActivity = null
+                        }
+                    }
+                },
+            )
+        }.onFailure {
+            Log.w(TAG, "loader updater: failed to hook Activity lifecycle", it)
+        }
     }
 
     internal fun checkAndUpdate(
@@ -312,7 +351,7 @@ object LoaderUpdater {
             if (runningChannel != Channel.STABLE) {
                 File(root, ACTIVE_FILE_NAME).delete()
                 Log.i(TAG, "loader updater: switched back to bundled stable/${BuildConfig.LOADER_VERSION}")
-                showUpdateToast("Sunposed: Switched to stable ${BuildConfig.LOADER_VERSION} — restart Discord to apply")
+                restartDiscord("Sunposed: Switched to stable ${BuildConfig.LOADER_VERSION} — restarting Discord...")
             }
             return null
         }
@@ -354,7 +393,7 @@ object LoaderUpdater {
         pruneOldLoaders(root, channel, manifest.loaderVersion)
 
         Log.i(TAG, "loader updater: staged ${channel.id}/${manifest.loaderVersion} (${targetFile.length()} bytes)")
-        showUpdateToast("Sunposed: Sunbird ${manifest.loaderVersion} ready — restart Discord to apply")
+        restartDiscord("Sunposed: Sunbird ${manifest.loaderVersion} ready — restarting Discord...")
         return StagedLoader(channel, manifest.loaderVersion, targetFile)
     }
 
@@ -535,13 +574,66 @@ object LoaderUpdater {
         }
     }
 
+    private fun restartDiscord(toastMessage: String) {
+        if (!restarting.compareAndSet(false, true)) return
+        Log.i(TAG, "loader updater: scheduling automatic Discord restart")
+        showUpdateToast(toastMessage)
+        Thread(
+            {
+                try {
+                    Thread.sleep(1_000L)
+                    Handler(Looper.getMainLooper()).post {
+                        val activity = resumedActivity?.get()
+                            ?.takeIf { !it.isFinishing && !it.isDestroyed }
+                        if (activity == null) {
+                            Log.i(TAG, "loader updater: Discord not in foreground; update will apply on next launch")
+                            restarting.set(false)
+                            return@post
+                        }
+                        val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+                        val restart = launch?.component?.let(Intent::makeRestartActivityTask)
+                            ?: launch?.apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                            }
+                        if (restart == null) {
+                            Log.w(TAG, "loader updater: no launch intent found for ${activity.packageName}")
+                            restarting.set(false)
+                            return@post
+                        }
+                        try {
+                            activity.startActivity(restart)
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "loader updater: startActivity failed", t)
+                            restarting.set(false)
+                            return@post
+                        }
+                        // Exit immediately after the startActivity binder call so ActivityManager
+                        // spawns a fresh process for the restarted task (matching Discord's own
+                        // ProcessExit restart pattern).
+                        Process.killProcess(Process.myPid())
+                        Runtime.getRuntime().halt(0)
+                    }
+                } catch (t: Throwable) {
+                    restarting.set(false)
+                    Log.e(TAG, "loader updater: restart failed", t)
+                }
+            },
+            "sunposed-restarter",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun currentApplication(): Application? = runCatching {
+        val atClass = Class.forName("android.app.ActivityThread")
+        atClass.getMethod("currentApplication").invoke(null) as? Application
+    }.getOrNull()
+
     private fun showUpdateToast(message: String) {
-        runCatching {
-            val atClass = Class.forName("android.app.ActivityThread")
-            val app = atClass.getMethod("currentApplication").invoke(null) as? Application ?: return
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
-            }
+        val app = currentApplication() ?: return
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
         }
     }
 }
