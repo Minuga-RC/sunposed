@@ -6,15 +6,15 @@ plugins {
 }
 
 val loaderVersion = rootProject.file("loader-version").readText().trim()
-val moduleVersionName = "1.1.0"
-val moduleVersionCode = 1_010_100_000
+val moduleVersionName = "1.2.0"
+val moduleVersionCode = 1_010_200_000
 
 android {
     namespace = "tools.sunbird.xposed"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "tools.sunbird.xposed"
+        applicationId = "io.github.minuga_rc.sunposed"
         minSdk = 26
         targetSdk = 36
         versionCode = moduleVersionCode
