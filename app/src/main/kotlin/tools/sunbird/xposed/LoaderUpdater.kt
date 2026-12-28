@@ -1,16 +1,21 @@
 package tools.sunbird.xposed
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
+import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedHelpers
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.CRC32
 
 /**
@@ -38,6 +43,22 @@ object LoaderUpdater {
 
     private val ELF_MAGIC = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())
     private val VERSION_MARKER = "phoenix-version:".toByteArray(Charsets.US_ASCII)
+    private const val REPATCH_TOAST_MARKER = "repatch Discord in the app that installed it"
+
+    private val updateInFlight = AtomicBoolean(false)
+    private val watchersInstalled = AtomicBoolean(false)
+
+    @Volatile
+    private var launcherConfObserver: FileObserver? = null
+
+    @Volatile
+    private var activeDataDir: File? = null
+
+    @Volatile
+    private var activeRunningChannel: Channel = Channel.STABLE
+
+    @Volatile
+    private var activeRunningVersion: String = BuildConfig.LOADER_VERSION
 
     enum class Channel(val id: String, val baseUrl: String) {
         STABLE("stable", ASSETS_ROOT),
@@ -99,13 +120,20 @@ object LoaderUpdater {
         }
     }
 
-    /** Schedules a background check for a newer Sunbird loader on the active channel. */
+    /** Schedules a background check and watches for live channel switches or Update button taps. */
     fun scheduleBackgroundCheck(
         dataDir: String?,
         runningChannel: Channel,
         runningVersion: String,
     ) {
         if (dataDir.isNullOrEmpty()) return
+        val dir = File(dataDir)
+        activeDataDir = dir
+        activeRunningChannel = runningChannel
+        activeRunningVersion = runningVersion
+
+        installLiveTriggers(dir)
+
         val assetName = resolveAssetName(Build.SUPPORTED_ABIS) ?: run {
             Log.w(TAG, "loader updater: unsupported ABI (${Build.SUPPORTED_ABIS.joinToString()})")
             return
@@ -115,7 +143,7 @@ object LoaderUpdater {
             {
                 try {
                     Thread.sleep(STARTUP_DELAY_MS)
-                    checkAndUpdate(File(dataDir), assetName, runningChannel, runningVersion)
+                    runUpdateJob(dir, assetName, forceCheck = false, userInitiated = false)
                 } catch (t: Throwable) {
                     Log.w(TAG, "loader updater: background check failed: ${t.message}")
                 }
@@ -124,6 +152,123 @@ object LoaderUpdater {
         ).apply {
             isDaemon = true
             start()
+        }
+    }
+
+    /** Triggers an immediate background download check (e.g. from Update tap or channel toggle). */
+    fun triggerImmediateCheck(userInitiated: Boolean = true) {
+        val dir = activeDataDir ?: return
+        val assetName = resolveAssetName(Build.SUPPORTED_ABIS) ?: return
+        Thread(
+            {
+                try {
+                    runUpdateJob(dir, assetName, forceCheck = true, userInitiated = userInitiated)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "loader updater: triggered check failed: ${t.message}")
+                    if (userInitiated) {
+                        showUpdateToast("Sunposed: Loader update check failed (${t.message})")
+                    }
+                }
+            },
+            "sunposed-loader-updater-now",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun runUpdateJob(
+        dataDir: File,
+        assetName: String,
+        forceCheck: Boolean,
+        userInitiated: Boolean,
+    ) {
+        if (!updateInFlight.compareAndSet(false, true)) {
+            if (userInitiated) {
+                showUpdateToast("Sunposed: Loader download already in progress...")
+            }
+            return
+        }
+        try {
+            val result = checkAndUpdate(
+                dataDir = dataDir,
+                assetName = assetName,
+                runningChannel = activeRunningChannel,
+                runningVersion = activeRunningVersion,
+                forceCheck = forceCheck,
+            )
+            if (result == null && userInitiated) {
+                val channel = readChannel(dataDir)
+                val staged = readActive(loadersRoot(dataDir))?.takeIf { it.channel == channel }
+                if (staged != null && (channel != activeRunningChannel || staged.version != activeRunningVersion)) {
+                    showUpdateToast("Sunposed: Sunbird ${staged.version} ready — restart Discord to apply")
+                } else {
+                    showUpdateToast("Sunposed: Sunbird loader is up to date ($activeRunningVersion)")
+                }
+            }
+        } finally {
+            updateInFlight.set(false)
+        }
+    }
+
+    private fun installLiveTriggers(dataDir: File) {
+        if (!watchersInstalled.compareAndSet(false, true)) return
+
+        // 1. Watch files/phoenix/launcher.conf so toggling Stable <-> Prerelease in Sunbird's UI
+        //    immediately downloads the selected channel's loader.
+        runCatching {
+            val phoenixDir = File(dataDir, "files/phoenix").apply { mkdirs() }
+            val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO
+            val observer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                object : FileObserver(phoenixDir, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (path == "launcher.conf") {
+                            Log.i(TAG, "loader updater: launcher.conf changed -> triggering update check")
+                            triggerImmediateCheck(userInitiated = true)
+                        }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                object : FileObserver(phoenixDir.absolutePath, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (path == "launcher.conf") {
+                            Log.i(TAG, "loader updater: launcher.conf changed -> triggering update check")
+                            triggerImmediateCheck(userInitiated = true)
+                        }
+                    }
+                }
+            }
+            observer.startWatching()
+            launcherConfObserver = observer
+            Log.i(TAG, "loader updater: watching ${phoenixDir.absolutePath}/launcher.conf")
+        }.onFailure {
+            Log.w(TAG, "loader updater: failed to watch launcher.conf", it)
+        }
+
+        // 2. Intercept Sunbird's "Signed with another key, repatch Discord..." toast when the user
+        //    taps Update in Sunbird's Updater UI, and kick off Sunposed's own in-app loader update.
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                Toast::class.java,
+                "makeText",
+                Context::class.java,
+                CharSequence::class.java,
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val text = param.args[1]?.toString() ?: return
+                        if (REPATCH_TOAST_MARKER in text) {
+                            Log.i(TAG, "loader updater: intercepted Sunbird Update tap")
+                            param.args[1] = "Sunposed: Downloading Sunbird loader update..."
+                            triggerImmediateCheck(userInitiated = true)
+                        }
+                    }
+                },
+            )
+            Log.i(TAG, "loader updater: hooked Toast.makeText for Sunbird Update button")
+        }.onFailure {
+            Log.w(TAG, "loader updater: failed to hook Toast.makeText", it)
         }
     }
 
@@ -162,9 +307,13 @@ object LoaderUpdater {
             return null
         }
         if (channel == Channel.STABLE &&
-            compareLoaderVersions(BuildConfig.LOADER_VERSION, manifest.loaderVersion) >= 0 &&
-            runningChannel == Channel.STABLE
+            compareLoaderVersions(BuildConfig.LOADER_VERSION, manifest.loaderVersion) >= 0
         ) {
+            if (runningChannel != Channel.STABLE) {
+                File(root, ACTIVE_FILE_NAME).delete()
+                Log.i(TAG, "loader updater: switched back to bundled stable/${BuildConfig.LOADER_VERSION}")
+                showUpdateToast("Sunposed: Switched to stable ${BuildConfig.LOADER_VERSION} — restart Discord to apply")
+            }
             return null
         }
 
