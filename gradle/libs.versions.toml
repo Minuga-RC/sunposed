@@ -3,10 +3,12 @@ agp = "8.9.1"
 kotlin = "2.1.20"
 xposed = "82"
 junit = "4.13.2"
+org-json = "20240303"
 
 [libraries]
 xposed-api = { module = "de.robv.android.xposed:api", version.ref = "xposed" }
 junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "org-json" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

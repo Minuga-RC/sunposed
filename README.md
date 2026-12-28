@@ -22,11 +22,16 @@ Scoped to `com.discord`, Sunposed provides:
    `PreInitReactHost` and loading idle React Native native libraries (`libhermesvm.so`,
    `libappmodules.so`, `libhermestooling.so`, `libreact_codegen_*`) while running Phoenix, and stubs
    `OpenSourceMergedSoMapping` entry points for faster startup and lower RAM usage.
-4. **Load Sunbird runtime (`LoaderInjector`)** — Bundles `libplm.so` (`libphoenix-android-*.so`) and
-   `libshadowhook_nothing.so` for `arm64-v8a` and `armeabi-v7a` inside the module APK. Right after
-   Discord maps `libapp.so` (or `liblibdiscord_wasm_host.so` on pre-358207 builds) and before
-   Phoenix evaluates the access gate, it loads `libplm.so` via the module's ClassLoader so
-   ShadowHook resolves `libshadowhook_nothing.so` from the same linker namespace.
+4. **Load & self-update Sunbird runtime (`LoaderInjector` + `LoaderUpdater`)** — Bundles `libplm.so`
+   (`libphoenix-android-*.so`) and `libshadowhook_nothing.so` for `arm64-v8a` and `armeabi-v7a`
+   inside the module APK as an offline fallback, and **automatically downloads newer Sunbird
+   loaders in the background** from `https://assets.sunbird.tools/` (respecting Sunbird's own
+   `files/phoenix/launcher.conf` `stable` / `prerelease` channel toggle). Downloads are verified
+   against `\x7fELF`, `phoenix-version:`, and exact unsigned CRC32 from `version.json`, then loaded
+   directly via `System.load()` from Discord's `files/sunposed/loaders/` directory (keeping
+   `libshadowhook_nothing.so` in the module's linker namespace) — no APK rebuild or reinstall
+   required for Sunbird loader updates. If a downloaded loader ever fails or triggers a crash loop,
+   Sunposed rolls back automatically to the APK-bundled loader.
 5. **Restore icon aliases (`IconAliasesHook` + `IconAliases`)** — Hooks `AssetManager.open` for
    `phoenix_fat_client_aliases.txt` and appends fallback aliases for older Sunbird icon names
    dropped by Discord's redesigned drawable set.
@@ -59,11 +64,10 @@ stay intact. The client-access gate is opened in memory by Sunbird's loader.
    its scope.
 3. Force-stop and relaunch Discord.
 
-For automatic loader updates, `.github/workflows/loader.yml` polls
-`https://assets.sunbird.tools/version.json` every 15 minutes and publishes a new signed GitHub
-Release via `.github/workflows/release.yml` whenever Sunbird ships a new loader. Point **Obtainium**
-at your repository's GitHub Releases (with optional `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`,
-`KEY_ALIAS`, and `KEY_PASSWORD` secrets configured for a stable signing key).
+For module code updates, `.github/workflows/release.yml` builds signed GitHub Releases (and
+`.github/workflows/loader.yml` keeps the bundled fallback loader fresh). Point **Obtainium** at
+your repository's GitHub Releases for Sunposed module updates; day-to-day Sunbird loader updates
+happen automatically inside Discord without reinstalling the APK.
 
 ## Building
 

@@ -13,9 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (`libapp.so` on builds >= 358207, or `liblibdiscord_wasm_host.so` on older builds) and before
  * Phoenix starts running.
  *
- * Loading `libplm.so` via `System.loadLibrary("plm")` from this module's ClassLoader ensures the
- * loader runs inside a linker namespace that also contains `libshadowhook_nothing.so`, which
- * ShadowHook opens via `dlopen("libshadowhook_nothing.so", RTLD_NOW)` during linker initialization.
+ * Prefers a verified self-updated loader downloaded by [LoaderUpdater] into Discord's app data
+ * directory (`System.load(path)` from this module's ClassLoader so ShadowHook still resolves
+ * `libshadowhook_nothing.so` from the module's linker namespace), and automatically falls back to
+ * the APK-bundled `System.loadLibrary("plm")` if none is staged or if loading fails.
  */
 object LoaderInjector {
 
@@ -27,7 +28,7 @@ object LoaderInjector {
 
     private val injected = AtomicBoolean(false)
 
-    fun install(lpparam: LoadPackageParam, dataDir: String?) {
+    fun install(lpparam: LoadPackageParam, dataDir: String?, isMainProcess: Boolean) {
         val hasAppLibrary = (lpparam.classLoader as? BaseDexClassLoader)?.findLibrary("app") != null
         Log.i(TAG, "loader injector: hasAppLibrary=$hasAppLibrary process=${lpparam.processName}")
 
@@ -45,7 +46,7 @@ object LoaderInjector {
                         override fun beforeHookedMethod(param: MethodHookParam) {
                             val loadedPath = param.args[0] as? String
                             if (loadedPath != null && isHostAppPath(loadedPath)) {
-                                injectOnce("AppLibrary.nativeLoaded($loadedPath)", dataDir)
+                                injectOnce("AppLibrary.nativeLoaded($loadedPath)", dataDir, isMainProcess)
                             }
                         }
                     },
@@ -67,7 +68,7 @@ object LoaderInjector {
                         if (param.throwable != null) return
                         val path = param.args.lastOrNull() as? String ?: return
                         if (isHostAppPath(path)) {
-                            injectOnce("Runtime.load0($path)", dataDir)
+                            injectOnce("Runtime.load0($path)", dataDir, isMainProcess)
                         }
                     }
                 },
@@ -88,7 +89,7 @@ object LoaderInjector {
                             if (param.throwable != null) return
                             val libName = param.args.lastOrNull() as? String ?: return
                             if (libName == LEGACY_HOST_LIB) {
-                                injectOnce("Runtime.loadLibrary0($libName)", dataDir)
+                                injectOnce("Runtime.loadLibrary0($libName)", dataDir, isMainProcess)
                             }
                         }
                     },
@@ -103,21 +104,60 @@ object LoaderInjector {
     private fun isHostAppPath(path: String): Boolean =
         path == HOST_APP_SO || path.endsWith("/$HOST_APP_SO")
 
-    private fun injectOnce(trigger: String, dataDir: String?) {
+    private fun injectOnce(trigger: String, dataDir: String?, isMainProcess: Boolean) {
         if (!injected.compareAndSet(false, true)) return
-        Log.i(TAG, "loader injector: loading lib$LOADER_LIB.so (trigger=$trigger, loader=${BuildConfig.LOADER_VERSION})")
-        SafeMode.beginLoaderBoot(dataDir)
-        try {
-            System.loadLibrary(LOADER_LIB)
-            SafeMode.finishLoaderBoot(dataDir)
-            Log.i(TAG, "loader injector: lib$LOADER_LIB.so loaded successfully")
-        } catch (t: Throwable) {
-            injected.set(false)
-            Log.e(
+
+        val staged = LoaderUpdater.resolveDownloadedLoader(dataDir)
+        var loadedChannel = LoaderUpdater.Channel.STABLE
+        var loadedVersion = BuildConfig.LOADER_VERSION
+        var loaded = false
+
+        if (staged != null) {
+            Log.i(
                 TAG,
-                "loader injector: failed to load lib$LOADER_LIB.so (cl=${LoaderInjector::class.java.classLoader})",
-                t,
+                "loader injector: loading downloaded ${staged.channel.id}/${staged.version} " +
+                    "from ${staged.file.absolutePath} (trigger=$trigger)",
             )
+            SafeMode.beginLoaderBoot(dataDir)
+            try {
+                System.load(staged.file.absolutePath)
+                SafeMode.finishLoaderBoot(dataDir)
+                loadedChannel = staged.channel
+                loadedVersion = staged.version
+                loaded = true
+                Log.i(TAG, "loader injector: downloaded lib$LOADER_LIB.so loaded successfully")
+            } catch (t: Throwable) {
+                SafeMode.finishLoaderBoot(dataDir)
+                Log.e(TAG, "loader injector: downloaded loader failed, rolling back to bundled", t)
+                LoaderUpdater.rollbackDownloadedLoader(dataDir, staged)
+            }
+        }
+
+        if (!loaded) {
+            Log.i(
+                TAG,
+                "loader injector: loading bundled lib$LOADER_LIB.so " +
+                    "(trigger=$trigger, loader=${BuildConfig.LOADER_VERSION})",
+            )
+            SafeMode.beginLoaderBoot(dataDir)
+            try {
+                System.loadLibrary(LOADER_LIB)
+                SafeMode.finishLoaderBoot(dataDir)
+                loaded = true
+                Log.i(TAG, "loader injector: bundled lib$LOADER_LIB.so loaded successfully")
+            } catch (t: Throwable) {
+                injected.set(false)
+                Log.e(
+                    TAG,
+                    "loader injector: failed to load bundled lib$LOADER_LIB.so " +
+                        "(cl=${LoaderInjector::class.java.classLoader})",
+                    t,
+                )
+            }
+        }
+
+        if (loaded && isMainProcess) {
+            LoaderUpdater.scheduleBackgroundCheck(dataDir, loadedChannel, loadedVersion)
         }
     }
 }

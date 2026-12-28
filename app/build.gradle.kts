@@ -92,6 +92,7 @@ android {
 dependencies {
     compileOnly(libs.xposed.api)
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }
 
 val fetchLoaders by tasks.registering {

@@ -35,7 +35,7 @@ class SunbirdEntry : IXposedHookZygoteInit, IXposedHookLoadPackage {
 
         PhoenixLauncherHook.install(lpparam)
         ReactNativeSkipper.install(lpparam)
-        LoaderInjector.install(lpparam, dataDir)
+        LoaderInjector.install(lpparam, dataDir, isMainProcess)
         IconAliasesHook.install()
     }
 

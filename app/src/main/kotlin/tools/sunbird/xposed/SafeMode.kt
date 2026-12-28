@@ -57,6 +57,9 @@ object SafeMode {
             val state = readBootGuard(guard)
             if (state != null && (now - state.second) in 0..CRASH_WINDOW_MS && state.first >= CRASH_THRESHOLD) {
                 guard.delete()
+                // If a self-updated loader caused the crash loop, roll it back so the next launch
+                // returns to the APK-bundled loader cleanly.
+                LoaderUpdater.rollbackDownloadedLoader(dataDir, LoaderUpdater.resolveDownloadedLoader(dataDir))
                 Log.w(TAG, "safe mode: active (crash loop: ${state.first} failed loader boots)")
                 return Reason.CRASH_LOOP
             }
