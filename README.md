@@ -1,5 +1,11 @@
 # Sunposed
 
+<p>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.minuga_rc.sunposed%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FMinuga-RC%2Fsunposed%22%2C%22author%22%3A%22Minuga-RC%22%2C%22name%22%3A%22Sunposed%22%7D">
+    <img src="assets/badge_obtainium.png" alt="Get it on Obtainium" height="54" />
+  </a>
+</p>
+
 [Sunbird](https://sunbird.tools) as an **LSPosed / Xposed** module, forked from
 [sunbird-tools/morphe-patches](https://github.com/sunbird-tools/morphe-patches) with Android
 startup optimizations inspired by [astral](https://github.com/astral-app/astral).
