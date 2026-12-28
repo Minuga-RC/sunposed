@@ -7,6 +7,25 @@ plugins {
 
 val loaderVersion = rootProject.file("loader-version").readText().trim()
 
+// Derive a strictly increasing Android versionCode from the loader timestamp
+// (e.g. "2026.12.27.2058-c0b1d4a34" -> 612272058, valid through year 2041).
+fun computeVersionCode(version: String): Int {
+    val parts = version.substringBefore('-').split('.')
+    if (parts.size == 4) {
+        val year = parts[0].toIntOrNull()
+        val month = parts[1].toIntOrNull()
+        val day = parts[2].toIntOrNull()
+        val hhmm = parts[3].toIntOrNull()
+        if (year != null && month != null && day != null && hhmm != null) {
+            return ((year - 2020).coerceAtLeast(0)) * 100_000_000 +
+                month * 1_000_000 +
+                day * 10_000 +
+                hhmm
+        }
+    }
+    return 1
+}
+
 android {
     namespace = "tools.sunbird.xposed"
     compileSdk = 36
@@ -15,8 +34,8 @@ android {
         applicationId = "tools.sunbird.xposed"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = computeVersionCode(loaderVersion)
+        versionName = loaderVersion
 
         buildConfigField("String", "LOADER_VERSION", "\"$loaderVersion\"")
 

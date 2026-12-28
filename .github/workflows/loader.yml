@@ -52,4 +52,4 @@ jobs:
           git commit -am "bump: bundle Sunbird loader $loader"
           git tag -f "v$loader"
           git push origin HEAD "refs/tags/v$loader"
-          gh workflow run release.yml --ref "v$loader" -f publish_release=true
+          gh workflow run release.yml --ref main -f publish_release=true
